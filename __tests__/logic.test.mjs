@@ -9,7 +9,7 @@ import {
   fmtBudget,
   parseBudgetInput, searchableFields,
   canEditExclusions, exclusionsOf, pairKey, isExcludedPair, exclusionError,
-  drawFailureMessage,
+  drawFailureMessage, drawMayReveal,
   wantsCalendarEntry, exchangeCalendarInputsChanged,
   isArchived, statusKey, canRevealExchange,
 } from "../src/logic.js";
@@ -243,5 +243,47 @@ describe("canRevealExchange", () => {
     expect(canRevealExchange(drawn, other, false)).toBe(true);
     expect(canRevealExchange({ ...drawn, created_by: "gone" }, child, false)).toBe(false);
     expect(canRevealExchange({ ...drawn, status: "open" }, other, false)).toBe(false);
+  });
+});
+
+describe("drawMayReveal", () => {
+  const people = (n) => Array.from({ length: n }, (_, i) => `p${i}`);
+  const rule = (a, b) => ({ member_a_id: `p${a}`, member_b_id: `p${b}` });
+  const couples = (n) => Array.from({ length: n }, (_, i) => rule(2 * i, 2 * i + 1));
+
+  it("warns when knowing one match is enough to work out every match", () => {
+    expect(drawMayReveal(people(3), [])).toBe(true);
+    expect(drawMayReveal(people(4), couples(1))).toBe(true);
+    expect(drawMayReveal(people(4), couples(2))).toBe(true);
+    // Five people, each barred from the next: two circles are left.
+    expect(drawMayReveal(people(5), [0, 1, 2, 3, 4].map((i) => rule(i, (i + 1) % 5)))).toBe(true);
+  });
+  it("does not warn when several draws stay possible", () => {
+    expect(drawMayReveal(people(4), [])).toBe(false);
+    expect(drawMayReveal(people(5), couples(1))).toBe(false);
+    expect(drawMayReveal(people(5), couples(2))).toBe(false);
+    expect(drawMayReveal(people(6), couples(3))).toBe(false);
+    expect(drawMayReveal(people(8), couples(4))).toBe(false);
+  });
+  it("ignores rules about people who are not in the draw, and duplicates", () => {
+    expect(drawMayReveal([...people(4), "p0"], [{ member_a_id: "x", member_b_id: "p0" }])).toBe(false);
+  });
+  it("says nothing about two people, or a group with no possible draw", () => {
+    expect(drawMayReveal(people(2), [])).toBe(false);
+    expect(drawMayReveal(people(3), [rule(0, 1), rule(0, 2)])).toBe(false);
+  });
+  it("looks at every draw when no single circle is possible", () => {
+    // Two trios that only give within themselves: two ways round each, so your
+    // own match says nothing about the other trio.
+    const across = [0, 1, 2].flatMap((a) => [3, 4, 5].map((b) => rule(a, b)));
+    expect(drawMayReveal(people(6), across)).toBe(false);
+  });
+  it("stays fast for a large group, and warns when it cannot finish checking", () => {
+    const start = performance.now();
+    expect(drawMayReveal(people(100), couples(50))).toBe(false);
+    // A complete split: no single circle exists, and proving it takes too long.
+    const split = people(40).flatMap((_, a) => (a < 20 ? Array.from({ length: 20 }, (_x, b) => rule(a, 20 + b)) : []));
+    expect(drawMayReveal(people(40), split)).toBe(true);
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 });

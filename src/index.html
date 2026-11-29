@@ -125,7 +125,7 @@
       myParticipant as _myParticipant, myAssignment as _myAssignment,
       drawError, statusLabel, statusKey, isArchived, canRevealExchange, isAdult, fmtBudget, parseBudgetInput, searchableFields,
       canEditExclusions as _canEditExclusions, exclusionsOf as _exclusionsOf, exclusionError,
-      drawFailureMessage,
+      drawFailureMessage, drawMayReveal,
       wantsCalendarEntry, exchangeCalendarInputsChanged,
       outcomeUnknown, storedDiffers, SAVED_AS_FIRST, failureLine,
     } from "./logic.js";
@@ -520,11 +520,20 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
       const err = drawError(ids);
       if (err) { hubAlert(err); return; }
 
+      // A warning, not a refusal: two couples are an ordinary exchange. The hub
+      // skips anyone who has left, so they are left out here too.
+      const rules = exclusionsOf(x);
+      const warning = !drawMayReveal(ids.filter(id => memberMap.has(id)), rules) ? ""
+        : rules.length
+          ? " With this group and its “don’t pair” rules, people may be able to work out everyone’s match."
+          : " With so few people, they may be able to work out everyone’s match.";
+
       const ok = await hubConfirm({
         message: isRedraw ? "Re-draw all names?" : `Draw names for ${ids.length} participants?`,
-        description: isRedraw
+        description: (isRedraw
           ? "Existing assignments will be discarded and everyone gets a new person."
-          : "Names are matched on the server and stored so that only each giver can see who they got — nobody else, including you.",
+          : "Names are matched on the server and stored so that only each giver can see who they got — nobody else, including you.")
+          + warning,
         confirmLabel: isRedraw ? "Re-draw" : "Draw names",
       });
       if (!ok) return;

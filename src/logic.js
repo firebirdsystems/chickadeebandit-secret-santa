@@ -115,6 +115,61 @@ export function exclusionError(a, b, exclusions) {
   return null;
 }
 
+/** Draws to look through before deciding there are enough to keep a secret. */
+const ENOUGH_DRAWS = 2000;
+/** Steps before giving up on a tangle of rules. */
+const MAX_DRAW_STEPS = 50000;
+
+/**
+ * Whether the group and its "don't pair" rules leave so few draws that someone
+ * could work out everyone's match from their own. Both are visible to every
+ * member, so this says nothing they could not work out, and it uses no match.
+ *
+ * The hub prefers one circle that takes in everybody, so those are the draws
+ * counted; when no circle is possible, every valid draw is. True when some
+ * person's match belongs to exactly one of them, or when the search gives up.
+ * An estimate: with ENOUGH_DRAWS found it says no without looking at them all.
+ */
+export function drawMayReveal(participantIds, exclusions) {
+  const ids = [...new Set(participantIds)];
+  if (ids.length < 3) return false;
+  const barred = new Set((exclusions ?? []).map(e => pairKey(e.member_a_id, e.member_b_id)));
+  const allowed = ids.map((a, i) => ids.flatMap((b, j) => i !== j && !barred.has(pairKey(a, b)) ? [j] : []));
+  const circles = listDraws(allowed, true);
+  if (!circles) return true;
+  const draws = circles.length ? circles : listDraws(allowed, false);
+  if (!draws) return true;
+  if (draws.length >= ENOUGH_DRAWS) return false;
+  const seen = new Map();   // "giver>receiver" → how many draws include it
+  for (const draw of draws) {
+    draw.forEach((to, from) => seen.set(`${from}>${to}`, (seen.get(`${from}>${to}`) ?? 0) + 1));
+  }
+  return [...seen.values()].includes(1);
+}
+
+/** Possible draws as arrays (index gives to value), up to ENOUGH_DRAWS, or
+ *  null when the search ran out of steps. `circle`: only one-circle draws. */
+function listDraws(allowed, circle) {
+  const n = allowed.length;
+  const draws = [], draw = Array(n).fill(-1), taken = Array(n).fill(false);
+  let steps = 0;
+  const visit = (from, placed) => {
+    if (++steps > MAX_DRAW_STEPS) return false;
+    if (placed === n) { draws.push([...draw]); return draws.length < ENOUGH_DRAWS; }
+    for (const to of allowed[from]) {
+      // Person 0 receives last in a circle: sooner would close it early.
+      if (taken[to] || (circle && to === 0 && placed < n - 1)) continue;
+      draw[from] = to; taken[to] = true;
+      const more = visit(circle ? to : from + 1, placed + 1);
+      draw[from] = -1; taken[to] = false;
+      if (!more) return false;
+    }
+    return true;
+  };
+  visit(0, 0);
+  return steps > MAX_DRAW_STEPS ? null : draws;
+}
+
 /** Human-readable failure for a draw response the hub refused. */
 export function drawFailureMessage(json, nameOf = id => id) {
   switch (json?.reason) {
