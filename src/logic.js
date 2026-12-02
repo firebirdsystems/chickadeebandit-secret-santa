@@ -178,7 +178,9 @@ export function drawFailureMessage(json, nameOf = id => id) {
     case "draw_closed":
       return "This exchange can no longer be drawn.";
     case "draw_changed":
-      return "The participants or the don't-pair rules changed while the draw was running. Try again.";
+      return "The exchange changed while the draw was running (someone else may have drawn, or the participants or rules changed). Refresh and try again.";
+    case "not_revealer":
+      return "Only the person who started this exchange can re-draw it.";
     case "too_many_exclusions":
       return "There are too many don't-pair rules for one exchange.";
     case "constraints_too_revealing": {

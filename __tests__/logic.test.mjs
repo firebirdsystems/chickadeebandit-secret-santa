@@ -140,7 +140,7 @@ describe("drawFailureMessage", () => {
   });
 
   it("maps every hub reason and falls back to the raw error", () => {
-    for (const reason of ["not_enough_participants", "draw_closed", "draw_changed", "too_many_exclusions"]) {
+    for (const reason of ["not_enough_participants", "draw_closed", "draw_changed", "too_many_exclusions", "not_revealer"]) {
       expect(drawFailureMessage({ reason })).not.toBe("Draw failed.");
     }
     expect(drawFailureMessage({ error: "boom" })).toBe("boom");

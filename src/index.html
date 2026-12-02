@@ -880,13 +880,13 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
               ${x.status === "open" && !archivedX ? `<button class="btn" data-testid="draw-btn" onclick="runDraw('${x.id}', false)">${glyph("dice", { accent: "currentColor" })} Draw names</button>` : ""}
               ${x.status === "drawn" && !archivedX ? `
                 ${canRevealExchange(x, ME, creatorCanReveal(x)) ? `<button class="btn" data-testid="reveal-btn" onclick="revealExchange('${x.id}')">${glyph("party", { accent: "currentColor" })} Reveal pairings</button>` : ""}
-                <button class="btn ghost" data-testid="redraw-btn" onclick="runDraw('${x.id}', true)">Re-draw</button>` : ""}
+                ${canRevealExchange(x, ME, creatorCanReveal(x)) ? `<button class="btn ghost" data-testid="redraw-btn" onclick="runDraw('${x.id}', true)">Re-draw</button>` : ""}` : ""}
               ${!archivedX ? `<button class="btn ghost" onclick="openExchangeModal('${x.id}')">Edit</button>` : ""}
               ${!archivedX ? `<button class="btn ghost" onclick="archiveExchange('${x.id}')">Archive</button>` : ""}
               <button class="btn danger" onclick="deleteExchange('${x.id}')">Delete</button>
             </div>
             ${x.status === "open" && !archivedX ? `<p class="meta" style="margin-top:10px">Names are matched on the server and each person can only ever read their own — no one (you included) can see who has whom.</p>` : ""}
-            ${x.status === "drawn" && !archivedX && !canRevealExchange(x, ME, creatorCanReveal(x)) ? `<p class="meta" style="margin-top:10px">${esc(memberName(x.created_by))} started this exchange and is the one who reveals the pairings.</p>` : ""}
+            ${x.status === "drawn" && !archivedX && !canRevealExchange(x, ME, creatorCanReveal(x)) ? `<p class="meta" style="margin-top:10px">${esc(memberName(x.created_by))} started this exchange and is the one who re-draws or reveals the pairings.</p>` : ""}
           </div>` : ""}
       `;
     }
