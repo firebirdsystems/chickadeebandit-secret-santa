@@ -1,12 +1,21 @@
 // What the page decides in src/logic.js: the statements it writes, what other
 // apps are told, who may reveal, what a draw's confirmation says, and what a
 // member's own assignment card shows.
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it, expect, beforeEach } from "vitest";
 import {
   INSERT_EXCHANGE_SQL, UPDATE_EXCHANGE_SQL, INSERT_PARTICIPANT_SQL, INSERT_EXCLUSION_SQL, INSERT_NOTE_SQL, myNote,
   calendarRefId, exchangeAnnouncement, exchangeRetraction, calendarStep,
-  creatorCanReveal, canRevealExchange, drawWarning, drawDescription, drawRefusal, assignmentCard,
+  linkedExchangeId, creatorCanReveal, canRevealExchange, drawWarning, drawDescription, drawRefusal, assignmentCard,
 } from "../src/logic.js";
+
+describe("a link to an exchange", () => {
+  it("names it, by the old parameter too", () => {
+    expect(["?exchangeId=x1", "?exchange=x1", "?exchangeId=x1&exchange=x2", "?exchangeId=&exchange=x2", "", "?other=1"].map(linkedExchangeId))
+      .toEqual(["x1", "x1", "x1", "x2", null, null]);
+  });
+});
 
 /** An INSERT's columns paired with the values it stores, `?` bound in order. */
 function inserted(sql, params) {
@@ -178,5 +187,17 @@ describe("a member's own assignment card", () => {
   });
   it("opens no wish list for someone who has left", () => {
     expect(assignmentCard(exchange, participants.slice(0, 1), mine, [me], me)).toEqual({ receiver: null, hint: undefined, wishlistMember: null });
+  });
+});
+
+describe("the home screen", () => {
+  it("leaves out an archived exchange, on the day and before it", () => {
+    const { agenda, glance } = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
+    const db = new DatabaseSync(":memory:");
+    db.exec(`CREATE TABLE app_secret_santa__exchanges (id TEXT, title TEXT, details TEXT, exchange_date TEXT, created_at TEXT, archived_at TEXT);
+      INSERT INTO app_secret_santa__exchanges VALUES ('live', 'Live', '', '2026-12-24', '2026-11-01', NULL), ('old', 'Old', '', '2026-12-24', '2026-11-01', '2026-12-01');`);
+    const titles = ({ source }, today) => db.prepare(source.query).all({ ":today": today }).map(r => r.title);
+    expect(titles(agenda, "2026-12-24")).toEqual(["Live"]);
+    expect(titles(glance, "2026-12-20")).toEqual(["Live"]);
   });
 });

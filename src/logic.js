@@ -9,6 +9,15 @@ export const STATUS_LABELS = {
 };
 
 /**
+ * The exchange a link names. Links in the activity feed made before the
+ * parameter was corrected say `exchange`.
+ */
+export function linkedExchangeId(search) {
+  const params = new URLSearchParams(search);
+  return params.get("exchangeId") || params.get("exchange") || null;
+}
+
+/**
  * Archiving is the app's own column, not a status: the hub owns `status` (the
  * secret_draw endpoints are its only writers), because the reveal is what
  * releases every pairing.
