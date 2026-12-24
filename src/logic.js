@@ -311,3 +311,119 @@ export function failureLine(e, { action, thing, found, guarded = false } = {}) {
   if (found === true || e?.status === 409) return `This ${thing} was changed by someone else — check it first.`;
   return `Couldn’t ${action} — try again.`;
 }
+
+// ── What the page writes ─────────────────────────────────────────────────────
+
+/** A new exchange (id, title, details, budget_cents, exchange_date, created_by,
+ *  created_at). No status: it starts 'open' by its column default, and only the
+ *  hub's secret_draw endpoints may ever write it. */
+export const INSERT_EXCHANGE_SQL =
+  `INSERT INTO app_secret_santa__exchanges (id, title, details, budget_cents, exchange_date, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`;
+
+/** An exchange's edited fields (title, budget_cents, exchange_date, details, id). */
+export const UPDATE_EXCHANGE_SQL =
+  `UPDATE app_secret_santa__exchanges SET title = ?, budget_cents = ?, exchange_date = ?, details = ? WHERE id = ?`;
+
+/** Joining (id, exchange_id, member_id, created_at): everyone sees who is in. */
+export const INSERT_PARTICIPANT_SQL =
+  `INSERT INTO app_secret_santa__participants (id, exchange_id, member_id, visibility, created_at) VALUES (?, ?, ?, 'everyone', ?)`;
+
+/** A "don't pair" rule (id, exchange_id, member_a_id, member_b_id, created_by, created_at). */
+export const INSERT_EXCLUSION_SQL =
+  `INSERT INTO app_secret_santa__exclusions (id, exchange_id, member_a_id, member_b_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)`;
+
+/** A private gift note (id, exchange_id, member_id, body, created_at, updated_at). */
+export const INSERT_NOTE_SQL =
+  `INSERT INTO app_secret_santa__gift_notes (id, exchange_id, member_id, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`;
+
+/** This member's own gift note on an exchange. */
+export function myNote(exchange, giftNotes, member) {
+  return giftNotes.find(n => n.exchange_id === exchange.id && n.member_id === member?.id) ?? null;
+}
+
+// ── What goes out on the event bus ───────────────────────────────────────────
+
+/** A steady name for whatever the exchange's date became elsewhere. The event
+ *  id is fresh on every publish, so it can only say "this is a fresh event",
+ *  never "this is the same exchange as last time" — and without a steady one,
+ *  moving the date lands a SECOND calendar entry beside the stale first, and
+ *  a retraction can never find what it made. Namespaced by app because the
+ *  key shares a column with every other publisher's. */
+export const calendarRefId = (id) => `secret-santa:${id}`;
+
+/** What an exchange's date announcement carries: title and date ONLY. */
+export function exchangeAnnouncement(x, memberId) {
+  return {
+    source_ref_id: calendarRefId(x.id),
+    title: x.title,
+    exchange_date: x.exchange_date,
+    created_by: x.created_by ?? memberId ?? "unknown",
+  };
+}
+
+/** What taking that date back carries: the SAME source_ref_id. */
+export function exchangeRetraction(x, reason) {
+  return {
+    source_ref_id: calendarRefId(x.id),
+    title: x.title,
+    reason,
+  };
+}
+
+/** What an edit owes the calendar: "announce" a new or moved date or title,
+ *  "retract" a date that was cleared, or null for nothing. `before` is null
+ *  when the page did not hold the exchange. */
+export function calendarStep(before, after) {
+  if (!exchangeCalendarInputsChanged(before, after)) return null;
+  if (wantsCalendarEntry(after)) return "announce";
+  return before && wantsCalendarEntry(before) ? "retract" : null;
+}
+
+// ── The draw and the reveal, as the page shows them ──────────────────────────
+
+/** The creator alone reveals, unless they have left or are no longer an adult
+ *  (the hub's write_acl), as the hub allows. An unloaded roster proves
+ *  nothing, so it counts as "still able" (the hub decides anyway). */
+export function creatorCanReveal(exchange, members) {
+  return members.length === 0 || isAdult(members.find(m => m.id === exchange.created_by));
+}
+
+/** The warning before a draw whose matches could be worked out, or "". A
+ *  warning, not a refusal: two couples are an ordinary exchange. The hub skips
+ *  anyone who has left, so they are left out here too. */
+export function drawWarning(participantIds, rules, members) {
+  const present = new Set(members.map(m => m.id));
+  return !drawMayReveal(participantIds.filter(id => present.has(id)), rules) ? ""
+    : rules.length
+      ? " With this group and its “don’t pair” rules, people may be able to work out everyone’s match."
+      : " With so few people, they may be able to work out everyone’s match.";
+}
+
+/** What an organizer is told before drawing, or drawing again. */
+export function drawDescription(isRedraw, warning) {
+  return (isRedraw
+    ? "Existing assignments will be discarded and everyone gets a new person."
+    : "Names are matched on the server and stored so that only each giver can see who they got — nobody else, including you.")
+    + warning;
+}
+
+/** The error for a draw the hub refused. A refusal the hub names carries this
+ *  app's own wording (`forUser`); anything else (an outage, an unnamed error)
+ *  gets the fixed line. */
+export function drawRefusal(json, status, members) {
+  const msg = drawFailureMessage({ ...json, error: null }, id => members.find(m => m.id === id)?.name);
+  return Object.assign(new Error(msg), { forUser: msg !== "Draw failed.", status, code: typeof json?.code === "string" ? json.code : undefined });
+}
+
+/** What this member's assignment card shows: null for no card (names are not
+ *  drawn, the exchange is archived, or they are not in it), `missing` when
+ *  their own row did not load, or the person they give to. `receiver` is null
+ *  and `wishlistMember` null for someone who has left: they have no list to open. */
+export function assignmentCard(exchange, participants, mine, members, member) {
+  if (exchange.status === "open" || isArchived(exchange)) return null;
+  if (!member || !myParticipant(exchange, participants, member)) return null;
+  if (!mine) return { missing: true };
+  const receiver = members.find(m => m.id === mine.receiver_id) ?? null;
+  const hint = participants.find(p => p.exchange_id === exchange.id && p.member_id === mine.receiver_id)?.hint;
+  return { receiver, hint, wishlistMember: receiver ? mine.receiver_id : null };
+}

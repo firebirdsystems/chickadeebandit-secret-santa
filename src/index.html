@@ -123,10 +123,11 @@
     import {
       canManageExchange as _canManage, canJoin as _canJoin, canLeave as _canLeave,
       myParticipant as _myParticipant, myAssignment as _myAssignment,
-      drawError, statusLabel, statusKey, isArchived, canRevealExchange, isAdult, fmtBudget, parseBudgetInput, searchableFields,
+      drawError, statusLabel, statusKey, isArchived, canRevealExchange, fmtBudget, parseBudgetInput, searchableFields,
       canEditExclusions as _canEditExclusions, exclusionsOf as _exclusionsOf, exclusionError,
-      drawFailureMessage, drawMayReveal,
-      wantsCalendarEntry, exchangeCalendarInputsChanged,
+      wantsCalendarEntry, calendarStep, exchangeAnnouncement, exchangeRetraction,
+      drawWarning, drawDescription, drawRefusal, assignmentCard, creatorCanReveal as _creatorCanReveal, myNote as _myNote,
+      INSERT_EXCHANGE_SQL, UPDATE_EXCHANGE_SQL, INSERT_PARTICIPANT_SQL, INSERT_EXCLUSION_SQL, INSERT_NOTE_SQL,
       outcomeUnknown, storedDiffers, SAVED_AS_FIRST, failureLine,
     } from "./logic.js";
 
@@ -166,14 +167,6 @@
       }
     }
 
-    // A steady name for whatever the exchange's date became elsewhere. The event
-    // id is fresh on every publish, so it can only say "this is a fresh event",
-    // never "this is the same exchange as last time" — and without a steady one,
-    // moving the date lands a SECOND calendar entry beside the stale first, and
-    // a retraction can never find what it made. Namespaced by app because the
-    // key shares a column with every other publisher's.
-    const calendarRefId = (id) => `secret-santa:${id}`;
-
     // Announce the exchange's date so a rule can put it on the calendar.
     //
     // Title and date ONLY. `details` is free text a member typed for the
@@ -182,12 +175,7 @@
     // whom is knowable from anything published here.
     async function announceExchangeDate(x) {
       if (!wantsCalendarEntry(x)) return;
-      await publishEvent("secret_santa.exchange_created", x.id, {
-        source_ref_id: calendarRefId(x.id),
-        title: x.title,
-        exchange_date: x.exchange_date,
-        created_by: x.created_by ?? ME?.id ?? "unknown",
-      });
+      await publishEvent("secret_santa.exchange_created", x.id, exchangeAnnouncement(x, ME?.id));
     }
 
     // Say the date no longer applies, so a rule can take the entry back down.
@@ -199,11 +187,7 @@
     // save would spend an automation run to update zero rows. Only a real
     // transition out of "has a date on the calendar" publishes one.
     async function retractExchangeDate(x, reason) {
-      await publishEvent("secret_santa.exchange_cancelled", x.id, {
-        source_ref_id: calendarRefId(x.id),
-        title: x.title,
-        reason,
-      });
+      await publishEvent("secret_santa.exchange_cancelled", x.id, exchangeRetraction(x, reason));
     }
 
     let members = [], memberMap = new Map();
@@ -314,15 +298,12 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
     const exchangeById = id => exchanges.find(x => x.id === id) ?? null;
     const participantsOf = x => participants.filter(p => p.exchange_id === x.id);
     const assignmentsOf = x => assignments.filter(a => a.exchange_id === x.id);
-    const myNote = x => giftNotes.find(n => n.exchange_id === x.id && n.member_id === ME?.id) ?? null;
+    const myNote = x => _myNote(x, giftNotes, ME);
     const exclusionsOf = x => _exclusionsOf(x, exclusions);
     const canEditExclusions = x => _canEditExclusions(x, ME);
 
     function memberName(id) { return memberMap.get(id)?.name ?? "Former member"; }
-    // The creator alone reveals, unless they have left or are no longer an
-    // adult (the hub's write_acl), as the hub allows. An unloaded roster proves
-    // nothing, so it counts as "still able" (the hub decides anyway).
-    function creatorCanReveal(x) { return members.length === 0 || isAdult(memberMap.get(x.created_by)); }
+    const creatorCanReveal = x => _creatorCanReveal(x, members);
 
     function avatarHtml(id) {
       const m = memberMap.get(id);
@@ -386,7 +367,7 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
         if (existingId) {
           const prev = exchangeById(existingId);
           const before = prev ? { ...prev } : null;
-          await mustChange(await db(`UPDATE ${T.exchanges} SET title = ?, budget_cents = ?, exchange_date = ?, details = ? WHERE id = ?`,
+          await mustChange(await db(UPDATE_EXCHANGE_SQL,
             [title, budget, date, details, existingId]), T.exchanges, existingId);
           const i = exchanges.findIndex(x => x.id === existingId);
           if (i !== -1) exchanges[i] = { ...exchanges[i], title, budget_cents: budget, exchange_date: date, details };
@@ -398,10 +379,9 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
           // one edit that RETRACTS: the entry it made names a day that no
           // longer means anything.
           const after = { id: existingId, title, exchange_date: date, created_by: before?.created_by };
-          if (exchangeCalendarInputsChanged(before, after)) {
-            if (wantsCalendarEntry(after)) await announceExchangeDate(after);
-            else if (before && wantsCalendarEntry(before)) await retractExchangeDate(after, "date_cleared");
-          }
+          const calendar = calendarStep(before, after);
+          if (calendar === "announce") await announceExchangeDate(after);
+          else if (calendar === "retract") await retractExchangeDate(after, "date_cleared");
         } else {
           // The id is the form's, minted on its first Create and sent on every
           // retry: a try whose answer was lost may have stored the exchange, and
@@ -409,9 +389,7 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
           const id = host ? (host.dataset.rowId ||= crypto.randomUUID()) : crypto.randomUUID();
           created = { id, title, details, budget_cents: budget, exchange_date: date, status: "open", created_by: ME?.id, created_at: now };
           try {
-            // No status: it starts 'open' by its column default, and only the
-            // hub's secret_draw endpoints may ever write it.
-            await db(`INSERT INTO ${T.exchanges} (id, title, details, budget_cents, exchange_date, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            await db(INSERT_EXCHANGE_SQL,
               [id, title, details, budget, date, ME?.id ?? "system", now]);
           } catch (e) {
             // Unknown outcome: read the exchange back by the pinned id. Found
@@ -461,7 +439,7 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
       try {
         const id = crypto.randomUUID();
         const now = new Date().toISOString();
-        await db(`INSERT INTO ${T.participants} (id, exchange_id, member_id, visibility, created_at) VALUES (?, ?, ?, 'everyone', ?)`,
+        await db(INSERT_PARTICIPANT_SQL,
           [id, exchangeId, ME.id, now]);
         participants = [...participants, { id, exchange_id: exchangeId, member_id: ME.id, visibility: "everyone", hint: null, created_at: now }];
         render();
@@ -520,20 +498,10 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
       const err = drawError(ids);
       if (err) { hubAlert(err); return; }
 
-      // A warning, not a refusal: two couples are an ordinary exchange. The hub
-      // skips anyone who has left, so they are left out here too.
-      const rules = exclusionsOf(x);
-      const warning = !drawMayReveal(ids.filter(id => memberMap.has(id)), rules) ? ""
-        : rules.length
-          ? " With this group and its “don’t pair” rules, people may be able to work out everyone’s match."
-          : " With so few people, they may be able to work out everyone’s match.";
-
+      const warning = drawWarning(ids, exclusionsOf(x), members);
       const ok = await hubConfirm({
         message: isRedraw ? "Re-draw all names?" : `Draw names for ${ids.length} participants?`,
-        description: (isRedraw
-          ? "Existing assignments will be discarded and everyone gets a new person."
-          : "Names are matched on the server and stored so that only each giver can see who they got — nobody else, including you.")
-          + warning,
+        description: drawDescription(isRedraw, warning),
         confirmLabel: isRedraw ? "Re-draw" : "Draw names",
       });
       if (!ok) return;
@@ -546,10 +514,7 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) {
-          // A refusal the hub names carries this app's own wording; anything
-          // else (an outage, an unnamed error) gets the fixed line.
-          const msg = drawFailureMessage({ ...json, error: null }, id => memberMap.get(id)?.name);
-          throw Object.assign(new Error(msg), { forUser: msg !== "Draw failed.", status: res.status, code: typeof json?.code === "string" ? json.code : undefined });
+          throw drawRefusal(json, res.status, members);
         }
 
         const i = exchanges.findIndex(e => e.id === exchangeId);
@@ -600,7 +565,7 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
       try {
         const id = crypto.randomUUID();
         const now = new Date().toISOString();
-        await db(`INSERT INTO ${T.exclusions} (id, exchange_id, member_a_id, member_b_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        await db(INSERT_EXCLUSION_SQL,
           [id, exchangeId, a, b, ME?.id ?? "system", now]);
         exclusions = [...exclusions, { id, exchange_id: exchangeId, member_a_id: a, member_b_id: b, created_by: ME?.id, created_at: now }];
         render();
@@ -718,7 +683,7 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
         } else {
           const id = crypto.randomUUID();
           try {
-            await db(`INSERT INTO ${T.giftNotes} (id, exchange_id, member_id, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+            await db(INSERT_NOTE_SQL,
               [id, exchangeId, ME.id, body, now, now]);
             giftNotes = [...giftNotes, { id, exchange_id: exchangeId, member_id: ME.id, body, created_at: now, updated_at: now }];
           } catch (e) {
@@ -922,13 +887,11 @@ let searchQ = "";       // in-app search (see logic.js searchableFields)
     }
 
     function renderAssignmentCard(x, mine) {
-      if (x.status === "open" || isArchived(x)) return "";
-      if (!ME || !_myParticipant(x, participants, ME)) return "";
-      if (!mine) return `<div class="card"><p class="meta">The draw is done, but your assignment isn't loading. Try refreshing.</p></div>`;
-      const r = memberMap.get(mine.receiver_id);
-      // A receiver who has left has no list to open.
-      wishlistTarget = r ? mine.receiver_id : null;
-      const hint = participantsOf(x).find(p => p.member_id === mine.receiver_id)?.hint;
+      const card = assignmentCard(x, participants, mine, members, ME);
+      if (!card) return "";
+      if (card.missing) return `<div class="card"><p class="meta">The draw is done, but your assignment isn't loading. Try refreshing.</p></div>`;
+      const { receiver: r, hint } = card;
+      wishlistTarget = card.wishlistMember;
       const note = myNote(x);
       return `
         <div class="card assignment-card" data-testid="assignment-card">
